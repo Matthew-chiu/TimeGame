@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Networking</title>
+<link rel="stylesheet" href="../shared/tracker.css">
+<script src="../shared/tracker.js"></script>
+</head>
+<body>
+<header class="top">
+  <nav class="crumbs"><a href="../">Prototyping</a><span class="sep">/</span><strong>Networking</strong></nav>
+</header>
+
+<div class="subbar">
+  <span class="summary" id="summary"></span>
+  <div class="spacer"></div>
+  <input id="search" class="field" type="search" placeholder="Search" aria-label="Search contacts">
+  <select id="filter" class="field" aria-label="Filter contacts"></select>
+  <button id="export" class="btn">Export CSV</button>
+  <button id="add" class="btn primary">Add contact</button>
+</div>
+
+<main class="wrap">
+  <div class="scroll" id="table">
+    <table><thead id="head"></thead><tbody id="body"></tbody></table>
+  </div>
+  <div class="empty" id="empty" hidden>
+    <span id="emptyText"></span>
+  </div>
+  <p class="note">Follow-up dates that are today or past show in orange. Saved in this browser only. Use Export CSV to keep a copy.</p>
+</main>
+<div id="status" role="status" aria-live="polite"></div>
+
+<script>
+  const isDue = (d) => !!d && d <= todayStr();
+  const contactLink = (v) => {
+    v = v.trim();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return "mailto:" + v;
+    if (/^https?:\/\//i.test(v) || /^(www\.)?linkedin\.com\//i.test(v)) return toUrl(v);
+    return null;
+  };
+  Tracker({
+    key: "networking.v1",
+    noun: ["contact", "contacts"],
+    file: "networking",
+    fields: [
+      { key: "name", label: "Name", placeholder: "Name", width: 160 },
+      { key: "company", label: "Company", placeholder: "Company", width: 160 },
+      { key: "role", label: "Role", placeholder: "Their role", width: 160 },
+      { key: "met", label: "How you met", placeholder: "e.g. Career fair", width: 170 },
+      { key: "contact", label: "Email or LinkedIn", placeholder: "Email or profile link", width: 200, link: contactLink },
+      { key: "last", label: "Last contact", type: "date", width: 140 },
+      { key: "followUp", label: "Follow up", type: "date", width: 140, due: isDue },
+      { key: "notes", label: "Notes", placeholder: "Notes", width: 220 },
+    ],
+    filters: [
+      { label: "All contacts", test: () => true },
+      { label: "Follow-up due", test: (r) => isDue(r.followUp) },
+      { label: "Follow-up upcoming", test: (r) => !!r.followUp && !isDue(r.followUp) },
+      { label: "No follow-up set", test: (r) => !r.followUp },
+    ],
+    blank: () => ({ last: todayStr() }),
+    summary: (rows) => {
+      if (!rows.length) return "";
+      const due = rows.filter((r) => isDue(r.followUp)).length;
+      return `${rows.length} contact${rows.length === 1 ? "" : "s"} · ${due} follow-up${due === 1 ? "" : "s"} due`;
+    },
+  });
+</script>
+</body>
+</html>

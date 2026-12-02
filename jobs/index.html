@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Tracker</title>
+<link rel="stylesheet" href="../shared/tracker.css">
+<script src="../shared/tracker.js"></script>
+</head>
+<body>
+<header class="top">
+  <nav class="crumbs"><a href="../">Prototyping</a><span class="sep">/</span><strong>Job Tracker</strong></nav>
+</header>
+
+<div class="subbar">
+  <span class="summary" id="summary"></span>
+  <div class="spacer"></div>
+  <input id="search" class="field" type="search" placeholder="Search" aria-label="Search applications">
+  <select id="filter" class="field" aria-label="Filter by status"></select>
+  <button id="export" class="btn">Export CSV</button>
+  <button id="add" class="btn primary">Add application</button>
+</div>
+
+<main class="wrap">
+  <div class="scroll" id="table">
+    <table><thead id="head"></thead><tbody id="body"></tbody></table>
+  </div>
+  <div class="empty" id="empty" hidden>
+    <span id="emptyText"></span>
+  </div>
+  <p class="note">Saved in this browser only. Use Export CSV to keep a copy.</p>
+</main>
+<div id="status" role="status" aria-live="polite"></div>
+
+<script>
+  const STATUSES = ["Saved", "Applied", "Interviewing", "Offer", "Rejected", "Withdrawn"];
+  const closed = (r) => r.status === "Rejected" || r.status === "Withdrawn";
+  Tracker({
+    key: "jobs.v1",
+    noun: ["application", "applications"],
+    file: "job-tracker",
+    fields: [
+      { key: "company", label: "Company", placeholder: "Company", width: 170 },
+      { key: "role", label: "Role", placeholder: "Job title", width: 190 },
+      { key: "status", label: "Status", type: "select", options: STATUSES, width: 140 },
+      { key: "applied", label: "Applied", type: "date", width: 140 },
+      { key: "next", label: "Next step", placeholder: "e.g. Phone screen Tue", width: 190 },
+      { key: "link", label: "Posting", type: "url", placeholder: "Link", width: 170 },
+      { key: "notes", label: "Notes", placeholder: "Notes", width: 220 },
+    ],
+    filters: [
+      { label: "All statuses", test: () => true },
+      { label: "Active", test: (r) => !closed(r) },
+      ...STATUSES.map((s) => ({ label: s, test: (r) => (r.status || STATUSES[0]) === s })),
+    ],
+    blank: () => ({ status: "Applied", applied: todayStr() }),
+    summary: (rows) => {
+      if (!rows.length) return "";
+      const n = (s) => rows.filter((r) => r.status === s).length;
+      const active = rows.filter((r) => !closed(r)).length;
+      return [`${rows.length} application${rows.length === 1 ? "" : "s"}`, `${active} active`,
+        `${n("Interviewing")} interviewing`, `${n("Offer")} offer${n("Offer") === 1 ? "" : "s"}`].join(" · ");
+    },
+  });
+</script>
+</body>
+</html>
