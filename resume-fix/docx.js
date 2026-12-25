@@ -347,7 +347,94 @@ async function rebuild(buffer, plan) {
   });
 }
 
-const api = { parse, rebuild };
+// ---------- Preview copy ----------
+// docx-preview differs from Word on tabs: a tab character typed inside the text (w:t) is drawn as a plain
+// browser tab, and right-aligned tab stops aren't reliably honored. This makes a copy for the preview only
+// (the saved file is never touched):
+// - every tab character inside w:t becomes a w:tab element, so docx-preview treats it as a tab
+// - each paragraph with a right tab stop gets a bookmark named rtab_<position in twips>_<n> at its start;
+//   docx-preview draws a bookmark as <span id="...">, and the page then pushes the text after the
+//   paragraph's last tab to that position (alignRightTabs in index.html).
+const PREVIEW_PARTS = /^word\/(document|header\d*|footer\d*)\.xml$/;
+// Tab stops defined by each paragraph style, with the style it's based on.
+function styleTabs(stylesXml) {
+  const map = {};
+  if (!stylesXml) return map;
+  const doc = new DOMParser().parseFromString(stylesXml, "text/xml");
+  for (const s of Array.from(doc.getElementsByTagName("w:style"))) {
+    const pPr = child(s, "w:pPr");
+    const tabs = pPr && child(pPr, "w:tabs");
+    const based = child(s, "w:basedOn");
+    map[s.getAttribute("w:styleId")] = { tabs: tabs ? children(tabs, "w:tab") : [], basedOn: based && based.getAttribute("w:val") };
+  }
+  return map;
+}
+// Position (twips) of the paragraph's rightmost right-aligned tab stop, or 0. Style tab stops apply first, then
+// the paragraph's own; w:val="clear" removes a stop inherited from the style.
+function rightTabPos(p, styles) {
+  const stops = new Map();
+  const apply = (tabs) => tabs.forEach((t) => {
+    const pos = +t.getAttribute("w:pos"), val = t.getAttribute("w:val");
+    if (val === "clear") stops.delete(pos); else stops.set(pos, val);
+  });
+  const pPr = child(p, "w:pPr");
+  const chain = [];
+  const ps = pPr && child(pPr, "w:pStyle");
+  for (let id = ps && ps.getAttribute("w:val"), seen = 0; id && styles[id] && seen < 20; id = styles[id].basedOn, seen++) chain.unshift(styles[id]);
+  chain.forEach((s) => apply(s.tabs));
+  const own = pPr && child(pPr, "w:tabs");
+  if (own) apply(children(own, "w:tab"));
+  let best = 0;
+  for (const [pos, val] of stops) if ((val === "right" || val === "end") && pos > best) best = pos;
+  return best;
+}
+// Split each w:t holding tab characters into w:t / w:tab / w:t ... in the same run.
+function tabsToElements(doc, p) {
+  for (const t of Array.from(p.getElementsByTagName("w:t"))) {
+    const text = t.textContent;
+    if (!text.includes("\t")) continue;
+    const parts = text.split("\t");
+    setNodeText(t, parts[0]);
+    let at = t;
+    for (let i = 1; i < parts.length; i++) {
+      const tab = doc.createElementNS(W, "w:tab");
+      at.parentNode.insertBefore(tab, at.nextSibling);
+      at = tab;
+      if (parts[i]) {
+        const nt = doc.createElementNS(W, "w:t");
+        at.parentNode.insertBefore(nt, at.nextSibling);
+        setNodeText(nt, parts[i]);
+        at = nt;
+      }
+    }
+    if (!parts[0]) t.parentNode.removeChild(t);
+  }
+}
+async function forPreview(bytes) {
+  const zip = await JSZip.loadAsync(bytes);
+  const stylesFile = zip.file("word/styles.xml");
+  const styles = styleTabs(stylesFile ? await stylesFile.async("string") : null);
+  let n = 0;
+  for (const name of Object.keys(zip.files).filter((f) => PREVIEW_PARTS.test(f))) {
+    const doc = new DOMParser().parseFromString(await zip.file(name).async("string"), "text/xml");
+    for (const p of Array.from(doc.getElementsByTagName("w:p"))) {
+      tabsToElements(doc, p);
+      const pos = rightTabPos(p, styles);
+      if (!pos) continue;
+      const mark = doc.createElementNS(W, "w:bookmarkStart");
+      mark.setAttributeNS(W, "w:id", String(900000 + n));
+      mark.setAttributeNS(W, "w:name", `rtab_${pos}_${n++}`);
+      const pPr = child(p, "w:pPr");
+      p.insertBefore(mark, pPr ? pPr.nextSibling : p.firstChild);
+    }
+    let xml = new XMLSerializer().serializeToString(doc);
+    if (!xml.startsWith("<?xml")) xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' + xml;
+    zip.file(name, xml);
+  }
+  return zip.generateAsync({ type: "uint8array" });
+}
+
+const api = { parse, rebuild, forPreview };
 if (isBrowser) root.BulletDocx = api;
 else module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

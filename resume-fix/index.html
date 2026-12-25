@@ -797,7 +797,8 @@ async function updatePreview() {
 }
 // Word preview: render the edited .docx with docx-preview. Returns false if a newer update took over.
 async function previewDocx(seq) {
-  const blob = await buildDocx();
+  // The preview draws a copy prepared for docx-preview (tabs, see forPreview in docx.js), not the saved file.
+  const blob = new Blob([await BulletDocx.forPreview(await BulletDocx.rebuild(doc.buffer, buildPlan()))], { type: DOCX_TYPE });
   if (seq !== previewSeq) return false;
   // Render off-screen first, then swap, so the pane doesn't flash blank.
   const next = $("#previewNext");
@@ -815,6 +816,7 @@ async function previewDocx(seq) {
   // so let that finish here, at full size, before the page is moved into the scaled pane.
   await new Promise((res) => setTimeout(res, 650));
   if (seq !== previewSeq) return false;
+  alignRightTabs(next);
   fixTrailingTabs(next);
   const out = $("#previewOut");
   out.replaceChildren(...next.childNodes);
@@ -866,6 +868,44 @@ function fixLineHeights(root) {
   // Paragraphs with no explicit spacing still need Word's single line, not the browser's "normal".
   root.querySelectorAll("section.docx p").forEach((p) => {
     if (!p.style.lineHeight) p.style.lineHeight = fontLine(p.querySelector("span") || p).toFixed(3);
+  });
+}
+// Right-aligned tab stops, like dates at the right margin. docx.js marks each paragraph that has one with a
+// bookmark span id="rtab_<position in twips>_<n>". The paragraph becomes a flex row: everything before its last
+// tab on the left, everything after it pushed right so it ends at the tab stop (the right margin, usually).
+// Runs here, at full size and after docx-preview has placed the other tabs.
+function alignRightTabs(root) {
+  const PX_PER_PT = 96 / 72;
+  root.querySelectorAll("section.docx span[id^='rtab_']").forEach((mark) => {
+    const p = mark.closest("p");
+    const posPt = +mark.id.split("_")[1] / 20;
+    mark.remove();
+    if (!p || !posPt || !/^(left|start|justify)$/.test(getComputedStyle(p).textAlign)) return;
+    const tabs = p.querySelectorAll(".docx-tab-stop");
+    const tab = tabs[tabs.length - 1];
+    if (!tab) return;
+    const after = document.createRange();
+    after.setStartAfter(tab);
+    after.setEndAfter(p.lastChild);
+    if (!after.toString().trim()) return;   // nothing after the tab: leave it (fixTrailingTabs handles it)
+    // Split around the tab. extractContents copies the run spans the cut goes through, so formatting stays.
+    const right = h("span", { class: "rtab-right" });
+    right.append(after.extractContents());
+    const before = document.createRange();
+    before.setStartBefore(p.firstChild);
+    before.setEndBefore(tab);
+    const left = h("span", { class: "rtab-left" });
+    left.append(before.extractContents());
+    p.replaceChildren(left, right);
+    Object.assign(p.style, { display: "flex", flexWrap: "wrap", alignItems: "baseline" });
+    right.style.marginLeft = "auto";
+    // Tab positions count from the page's (or table cell's) left text edge.
+    const box = p.closest("td") || p.closest("section.docx");
+    const bs = getComputedStyle(box);
+    const stop = box.getBoundingClientRect().left + parseFloat(bs.paddingLeft) + parseFloat(bs.borderLeftWidth) + posPt * PX_PER_PT;
+    const pr = p.getBoundingClientRect();
+    const edge = pr.right - parseFloat(getComputedStyle(p).paddingRight);
+    if (edge - stop > 0.5) right.style.marginRight = (edge - stop).toFixed(1) + "px";
   });
 }
 // A tab with nothing after it (often a right tab at the margin) gets a width that wraps the line.
