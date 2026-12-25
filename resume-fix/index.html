@@ -324,20 +324,72 @@ new MutationObserver(() => {
   if (el.textContent && !/…$/.test(el.textContent)) toastTimer = setTimeout(() => el.classList.remove("show"), 3000);
 }).observe($("#status"), { childList: true, characterData: true, subtree: true });
 
+// ---------- Formats ----------
+// One handler per file format. The rest of the page (bullet bank, slots, picker, versions) only sees
+// doc.groups and buildPlan(), so supporting a new format (PDF, Google Docs) means adding an entry here.
+// A handler has:
+//   exts                  file extensions it opens
+//   open(file, ext)       reads the upload: { groups: [{ label, bullets: [{ text }] }], ...data it needs later }
+//   previewDelay(typing)  ms to wait after a change before updating the preview
+//   preview(seq)          shows the current bullets in the preview pane; false if a newer update took over
+//   output()              the edited file as a Blob, for Save and Download
+//   outExt, pickTypes(), previewLabel, busyText, exportText, downloadTitle
+//   second                the second export button: { label(), title, run() }
+const FORMATS = {
+  // Word: the original file is kept, and only the bullet paragraphs are rewritten (docx.js).
+  // The preview renders that edited .docx in the browser; nothing is sent anywhere.
+  docx: {
+    exts: ["docx"],
+    async open(f) {
+      const buffer = await f.arrayBuffer();
+      const parsed = await BulletDocx.parse(buffer);
+      return { buffer, groups: parsed.groups, hyphenate: await autoHyphenation(buffer) };
+    },
+    previewDelay: () => 250,
+    preview: (seq) => previewDocx(seq),
+    output: () => buildDocx(),
+    outExt: ".docx",
+    pickTypes: () => DOCX_PICK,
+    previewLabel: "Preview",
+    busyText: "Updating…",
+    second: { label: () => "Save as PDF", title: "Opens the print window. Choose “Save as PDF”.", run: () => printPreview() },
+  },
+  // LaTeX: a .tex file or Overleaf's source .zip, rewritten by tex.js and compiled on latex.ytotech.com.
+  tex: {
+    exts: ["tex", "zip"],
+    async open(f, ext) {
+      const t = await readTex(f, ext);
+      return { ...t, groups: BulletTex.parse(t.tex).groups };
+    },
+    // Compiling uses a small quota on a server, so while typing wait for a real pause.
+    previewDelay: (typing) => (typing ? 2500 : 900),
+    async preview(seq) {
+      const pdf = await pdfFor(buildTex());
+      if (seq !== previewSeq) return false;
+      showPdf(pdf);
+      return true;
+    },
+    output: () => pdfFor(buildTex()),
+    outExt: ".pdf",
+    pickTypes: () => PDF_PICK,
+    previewLabel: "Preview · compiled on latex.ytotech.com",
+    busyText: "Compiling…",
+    exportText: "Compiling…",
+    downloadTitle: "Download the PDF",
+    second: { label: () => (doc.zip ? "Download .zip" : "Download .tex"), title: "The edited LaTeX source, to open in Overleaf", run: () => downloadSource() },
+  },
+};
+const fmt = () => FORMATS[doc.kind];
+$("#file").accept = Object.values(FORMATS).flatMap((x) => x.exts).map((e) => "." + e).join(",");
+
 async function openFile(f) {
-  const ext = ((f.name.match(/\.(docx|tex|zip)$/i) || [])[1] || "").toLowerCase();
-  if (!ext) { $("#status").textContent = "Upload a .docx, a .tex, or an Overleaf source .zip"; return; }
+  const ext = ((f.name.match(/\.([^.]+)$/) || [])[1] || "").toLowerCase();
+  const kind = Object.keys(FORMATS).find((k) => FORMATS[k].exts.includes(ext));
+  if (!kind) { $("#status").textContent = "Upload a .docx, a .tex, or an Overleaf source .zip"; return; }
   $("#status").textContent = "Reading…";
   let next;
   try {
-    if (ext === "docx") {
-      const buffer = await f.arrayBuffer();
-      const parsed = await BulletDocx.parse(buffer);
-      next = { kind: "docx", name: f.name, buffer, groups: parsed.groups, hyphenate: await autoHyphenation(buffer) };
-    } else {
-      next = { kind: "tex", name: f.name, ...(await readTex(f, ext)) };
-      next.groups = BulletTex.parse(next.tex).groups;
-    }
+    next = { kind, name: f.name, ...(await FORMATS[kind].open(f, ext)) };
   } catch (e) {
     console.error(e);
     $("#status").textContent = e.userMessage || "Couldn't read that file";
@@ -362,7 +414,7 @@ async function openFile(f) {
   });
   const total = doc.groups.reduce((n, g) => n + g.bullets.length, 0);
   $("#status").textContent = `${total} bullets in ${doc.groups.length} ${doc.groups.length === 1 ? "section" : "sections"}`;
-  $("#fname").value = f.name.replace(/\.(docx|tex|zip)$/i, "");
+  $("#fname").value = f.name.replace(/\.[^.]+$/, "");
   $("#docName").textContent = f.name;
   $("#docName").title = f.name;
   $("#intro").hidden = true;
@@ -500,14 +552,14 @@ function showPdf(blob) {
   if (!out.querySelector("iframe.pdf")) out.replaceChildren();   // clear a Word preview from before
   out.append(frame);
 }
-// Buttons and labels that differ between Word and LaTeX files.
+// Buttons and labels that differ by format.
 function setMode() {
-  const tex = doc.kind === "tex";
-  $("#fext").textContent = tex ? ".pdf" : ".docx";
-  $("#pdf").textContent = tex ? (doc.zip ? "Download .zip" : "Download .tex") : "Save as PDF";
-  $("#pdf").title = tex ? "The edited LaTeX source, to open in Overleaf" : "Opens the print window. Choose “Save as PDF”.";
-  $("#download").title = tex ? "Download the PDF" : "";
-  $("#previewLabel").textContent = tex ? "Preview · compiled on latex.ytotech.com" : "Preview";
+  const f = fmt();
+  $("#fext").textContent = f.outExt;
+  $("#pdf").textContent = f.second.label();
+  $("#pdf").title = f.second.title;
+  $("#download").title = f.downloadTitle || "";
+  $("#previewLabel").textContent = f.previewLabel;
   $("#previewOut").replaceChildren();
   $("#previewOut").style.zoom = 1;
 }
@@ -716,51 +768,20 @@ function buildPlan() {
   }));
 }
 
-// Live preview: rebuild the .docx on the server exactly as Download would, then render it here.
+// Live preview: the format's handler builds the edited file exactly as Download would and shows it.
 let previewTimer = null, previewSeq = 0, lastPlan = "";
 function schedulePreview(typing = false) {
   clearTimeout(previewTimer);
-  // LaTeX compiles on a server with a small quota, so while typing wait for a real pause
-  // (or for the text box to be left) instead of compiling at every short break.
-  previewTimer = setTimeout(updatePreview, doc.kind !== "tex" ? 250 : typing ? 2500 : 900);
+  previewTimer = setTimeout(updatePreview, fmt().previewDelay(typing));
 }
 async function updatePreview() {
   const planJson = JSON.stringify(buildPlan());
   if (planJson === lastPlan) return;   // e.g. a bank edit that didn't change any slot
   const seq = ++previewSeq;
-  $("#previewStatus").textContent = doc.kind === "tex" ? "Compiling…" : "Updating…";
+  $("#previewStatus").textContent = fmt().busyText;
   try {
-    if (doc.kind === "tex") {
-      const pdf = await pdfFor(buildTex());
-      if (seq !== previewSeq) return;
-      showPdf(pdf);
-      lastPlan = planJson;
-      $("#previewStatus").textContent = "";
-      return;
-    }
-    const blob = await buildDocx();
-    if (seq !== previewSeq) return;     // a newer change is already on its way
-    // Render off-screen first, then swap, so the pane doesn't flash blank.
-    const next = $("#previewNext");
-    next.innerHTML = "";
-    await docx.renderAsync(blob, next, next, {
-      className: "docx", inWrapper: true, breakPages: true,
-      ignoreLastRenderedPageBreak: true, experimental: true,
-    });
-    if (seq !== previewSeq) return;
-    applyDefaultParagraphStyle(next);
-    fixLineHeights(next);
-    // docx-preview hyphenates everything; match the file's own setting instead.
-    next.querySelectorAll("section.docx").forEach((sec) => { sec.style.hyphens = doc.hyphenate ? "auto" : "manual"; });
-    // docx-preview lays out tab stops ~500ms after rendering by measuring the page,
-    // so let that finish here, at full size, before the page is moved into the scaled pane.
-    await new Promise((res) => setTimeout(res, 650));
-    if (seq !== previewSeq) return;
-    fixTrailingTabs(next);
-    const out = $("#previewOut");
-    out.replaceChildren(...next.childNodes);
+    if (!(await fmt().preview(seq))) return;   // a newer change is already on its way
     lastPlan = planJson;
-    fitPreview();
     $("#previewStatus").textContent = "";
   } catch (e) {
     if (seq !== previewSeq) return;
@@ -773,6 +794,32 @@ async function updatePreview() {
     }
     $("#previewStatus").textContent = "Preview failed: " + e.message;
   }
+}
+// Word preview: render the edited .docx with docx-preview. Returns false if a newer update took over.
+async function previewDocx(seq) {
+  const blob = await buildDocx();
+  if (seq !== previewSeq) return false;
+  // Render off-screen first, then swap, so the pane doesn't flash blank.
+  const next = $("#previewNext");
+  next.innerHTML = "";
+  await docx.renderAsync(blob, next, next, {
+    className: "docx", inWrapper: true, breakPages: true,
+    ignoreLastRenderedPageBreak: true, experimental: true,
+  });
+  if (seq !== previewSeq) return false;
+  applyDefaultParagraphStyle(next);
+  fixLineHeights(next);
+  // docx-preview hyphenates everything; match the file's own setting instead.
+  next.querySelectorAll("section.docx").forEach((sec) => { sec.style.hyphens = doc.hyphenate ? "auto" : "manual"; });
+  // docx-preview lays out tab stops ~500ms after rendering by measuring the page,
+  // so let that finish here, at full size, before the page is moved into the scaled pane.
+  await new Promise((res) => setTimeout(res, 650));
+  if (seq !== previewSeq) return false;
+  fixTrailingTabs(next);
+  const out = $("#previewOut");
+  out.replaceChildren(...next.childNodes);
+  fitPreview();
+  return true;
 }
 // docx-preview differs from Word in a few ways that change the page layout; correct them here.
 // Paragraphs with no style use the default ("Normal") style in Word, but docx-preview only
@@ -850,11 +897,11 @@ async function buildDocx() {
   return new Blob([await BulletDocx.rebuild(doc.buffer, buildPlan())], { type: DOCX_TYPE });
 }
 // What Save, Save to folder and Download write: the .docx for Word files, the compiled PDF for LaTeX.
-const outExt = () => (doc && doc.kind === "tex" ? ".pdf" : ".docx");
+const outExt = () => (doc ? fmt().outExt : ".docx");
 const baseName = () => ($("#fname").value.trim() || "resume").replace(/\.(docx|pdf|tex|zip)$/i, "").replace(/[\\/:*?"<>|]+/g, "_");
 const fileName = () => baseName() + outExt();
 async function buildOutput() {
-  return doc.kind === "tex" ? await pdfFor(buildTex()) : await buildDocx();
+  return await fmt().output();
 }
 function downloadBlob(blob, name) {
   const a = document.createElement("a");
@@ -889,7 +936,7 @@ async function remember(fh) {
 async function pickFile() {
   let fh;
   try {
-    fh = await window.showSaveFilePicker({ id: "resume", startIn: "downloads", suggestedName: fileName(), types: doc.kind === "tex" ? PDF_PICK : DOCX_PICK });
+    fh = await window.showSaveFilePicker({ id: "resume", startIn: "downloads", suggestedName: fileName(), types: fmt().pickTypes() });
   } catch (e) {
     if (e.name !== "AbortError") $("#status").textContent = "Couldn't save there";
     return null;
@@ -963,9 +1010,11 @@ $("#save").onclick = async () => {
   }).catch(() => {});
 };
 
-// Save as PDF: print the preview through the browser's print window ("Save as PDF").
-$("#pdf").onclick = async () => {
-  if (doc.kind === "tex") { downloadSource(); return; }
+// The second export button: what it does depends on the format.
+$("#pdf").onclick = () => fmt().second.run();
+
+// Word "Save as PDF": print the preview through the browser's print window.
+async function printPreview() {
   clearTimeout(previewTimer);
   await updatePreview();   // make sure the preview has the latest edits
   const page = $("#previewOut section.docx");
@@ -976,7 +1025,7 @@ $("#pdf").onclick = async () => {
   document.title = fileName().replace(/\.docx$/i, "");   // suggested PDF file name
   addEventListener("afterprint", () => { document.title = title; }, { once: true });
   window.print();
-};
+}
 
 // LaTeX files: the edited source, to take back to Overleaf (.zip in, .zip out).
 async function downloadSource() {
@@ -993,9 +1042,10 @@ async function downloadSource() {
 
 $("#download").onclick = async () => {
   try {
-    if (doc.kind === "tex") $("#status").textContent = "Compiling…";
+    const busy = fmt().exportText;
+    if (busy) $("#status").textContent = busy;
     downloadBlob(await buildOutput(), fileName());
-    if (doc.kind === "tex") $("#status").textContent = "";
+    if (busy) $("#status").textContent = "";
   } catch (e) {
     console.error(e);
     $("#status").textContent = "Export failed: " + e.message;
