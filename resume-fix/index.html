@@ -115,11 +115,13 @@
   /* Preview */
   #previewPane { position: sticky; top: 72px; max-height: calc(100vh - 92px); overflow: auto; background: var(--preview-bg);
     border-radius: 10px; border: 1px solid var(--line); }
-  #previewHead { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; padding: 8px 12px;
+  #previewHead { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; padding: 8px 12px;
     background: var(--preview-bg); color: var(--muted); font-size: 12px; }
   #previewPane .docx-wrapper { background: transparent; padding: 0 10px 10px; }
   #previewPane .docx-wrapper > section.docx { box-shadow: 0 1px 6px rgba(0,0,0,.12); margin-bottom: 12px; }
-  #previewStage { position: relative; }
+  /* docx-preview gives each page's body z-index: 1, the same as the sticky header above, and the body comes later,
+     so its text was painted over the header when the pane scrolled. isolation keeps the page's layers inside here. */
+  #previewStage { position: relative; isolation: isolate; }
   #previewNext { position: absolute; inset: 0; visibility: hidden; }
   #previewOut { position: relative; }
   #previewOut iframe.pdf { display: block; width: 100%; height: calc(100vh - 140px); min-height: 560px; border: 0; background: #fff; }
